@@ -55,6 +55,19 @@
   }
   .sub { margin: 0 0 18px; color: var(--mut); font-size: 14.5px; }
   .actions { display: grid; gap: 10px; margin-bottom: 14px; }
+  .modeToggle {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px;
+    background: rgba(2, 6, 23, 0.55); padding: 6px; border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+  }
+  .modeBtn {
+    background: transparent; color: var(--mut); padding: 10px 12px;
+    border-radius: 10px; font-size: 13.5px; font-weight: 700;
+  }
+  .modeBtn.on {
+    background: rgba(56, 189, 248, 0.22); color: #ffffff;
+    border: 1px solid rgba(56, 189, 248, 0.55);
+  }
   button {
     font: inherit; cursor: pointer; border: 0; border-radius: 14px;
     padding: 13px 18px; font-weight: 700; transition: transform 0.12s, opacity 0.12s;
@@ -117,9 +130,14 @@
 <body>
   <div id="overlay">
     <div class="card">
-      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.2</span></div>
+      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.3</span></div>
       <h1>Butcher Blocks</h1>
       <p class="sub">Anchor a glowing 3D Tetris sculpture onto your kitchen island or coffee table and walk 360° around it.</p>
+
+      <div class="modeToggle" role="group" aria-label="Game mode">
+        <button id="modeDrop" class="modeBtn on" type="button">Classic Drop</button>
+        <button id="modePlace" class="modeBtn" type="button">Place Mode (Grab &amp; Place)</button>
+      </div>
 
       <div class="actions">
         <button id="btnXR" class="primary" disabled>Checking WebXR…</button>
@@ -131,10 +149,10 @@
         <b>Quest 3 MR Controls</b>
         <ul>
           <li><b>Place on table:</b> Aim reticle at your island &amp; pull <b>Trigger</b> (press <b>Y</b> anytime to move it).</li>
-          <li><b>Direct Grab:</b> Hold <b>Grip</b> — slide hand to move, <b>twist wrist 90°</b> to snap-rotate, flick down to drop.</li>
-          <li><b>Sticks:</b> <b>Left Stick</b> moves (always relative to where you stand), <b>Right Stick</b> rotates, <b>Right Trigger / A</b> hard drops, <b>Left Trigger</b> soft drops.</li>
+          <li><b>Place Mode:</b> Pinch or squeeze <b>Trigger / Grip</b> to lift the block off the Next-Block pedestal, carry &amp; twist it in 3D, then release over the well to drop it!</li>
+          <li><b>Classic Drop:</b> <b>Left Stick</b> moves (360° camera-relative), <b>Right Stick</b> rotates, <b>Grip</b> grabs/twists, <b>Right Trigger / A</b> hard drops. Click <b>Left Stick</b> in MR to swap modes.</li>
         </ul>
-        <div style="margin-top:8px"><b>Desktop:</b> Drag to orbit · <b>WASD/Arrows</b> move · <b>Q/E</b> yaw · <b>R/F</b> pitch · <b>Z/C</b> roll · <b>Space</b> drop</div>
+        <div style="margin-top:8px"><b>Desktop:</b> Drag to orbit · <b>WASD/Arrows</b> move · <b>Q/E</b> yaw · <b>R/F</b> pitch · <b>Z/C</b> roll · <b>Space</b> drop · <b>G</b> swap mode</div>
       </div>
     </div>
   </div>
@@ -146,6 +164,7 @@
       <div class="stat"><small>Level</small><b id="hLevel">1</b></div>
     </div>
     <div class="hudBtns">
+      <button id="btnMode" class="chip">Mode: Classic Drop</button>
       <button id="btnMute" class="chip">Sound: On</button>
       <button id="btnRestart" class="chip">Restart</button>
       <button id="btnMenu" class="chip">Menu</button>
@@ -153,6 +172,6 @@
   </div>
 
   <div id="toast"></div>
-  <script type="module" src="./main.js?v=0.2"></script>
+  <script type="module" src="./main.js?v=0.3"></script>
 </body>
 </html>

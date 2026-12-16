@@ -92,6 +92,14 @@ function updateDesktopHud(b = board) {
   $('hScore').textContent = b.score;
   $('hLayers').textContent = b.layersCleared;
   $('hLevel').textContent = b.level;
+  const mb = $('btnMode');
+  if (mb) mb.textContent = b.mode === 'place' ? 'Mode: Place (No Gravity)' : 'Mode: Classic Drop';
+  const mDrop = $('modeDrop');
+  const mPlace = $('modePlace');
+  if (mDrop && mPlace) {
+    mDrop.classList.toggle('on', b.mode === 'drop');
+    mPlace.classList.toggle('on', b.mode === 'place');
+  }
 }
 
 // Detect WebXR capabilities and label the main CTA clearly
@@ -131,6 +139,22 @@ $('btnDesktop').onclick = () => {
   updateDesktopHud();
 };
 
+$('modeDrop').onclick = () => {
+  board.setMode('drop');
+  showToast('Classic Drop Mode');
+};
+
+$('modePlace').onclick = () => {
+  board.setMode('place');
+  showToast('Place Mode: grab from the Next Block pedestal & drop in the well');
+};
+
+$('btnMode').onclick = () => {
+  const next = board.mode === 'place' ? 'drop' : 'place';
+  board.setMode(next);
+  showToast(next === 'place' ? 'Place Mode (No Gravity)' : 'Classic Drop Mode');
+};
+
 $('btnRestart').onclick = () => {
   sfx.unlock();
   board.reset();
@@ -153,6 +177,12 @@ $('btnMenu').onclick = () => {
 window.addEventListener('keydown', e => {
   if (xr.session || !$('overlay').hidden) return;
   const k = e.key.toLowerCase();
+  if (k === 'g') {
+    const next = board.mode === 'place' ? 'drop' : 'place';
+    board.setMode(next);
+    showToast(next === 'place' ? 'Place Mode (No Gravity)' : 'Classic Drop Mode');
+    return;
+  }
   if (k === 'm') {
     sfx.muted = !sfx.muted;
     $('btnMute').textContent = sfx.muted ? 'Sound: Off' : 'Sound: On';

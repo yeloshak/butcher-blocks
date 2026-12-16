@@ -85,9 +85,13 @@ export class ButcherScene {
     this.activeGroup = new THREE.Group();
     this.ghostGroup = new THREE.Group();
     this.nextGroup = new THREE.Group();
+    this.heldGroup = new THREE.Group();
     this.fxGroup = new THREE.Group();
-    this.boardRoot.add(this.settledGroup, this.activeGroup, this.ghostGroup, this.fxGroup);
+    this.boardRoot.add(this.settledGroup, this.activeGroup, this.ghostGroup, this.heldGroup, this.fxGroup);
     this.nextAnchor.add(this.nextGroup);
+
+    this.heldGroup.visible = false;
+    this.handPreview = null; // { cells, x, y, z, color, valid, restY } set by XR Place Mode
 
     // Shared geometries & cached materials
     this.cubeGeo = new THREE.BoxGeometry(CELL * 0.91, CELL * 0.91, CELL * 0.91);
@@ -105,6 +109,17 @@ export class ButcherScene {
       color: 0x38bdf8,
       transparent: true,
       opacity: 0.85,
+    });
+    this.ghostBadMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    this.ghostBadEdgeMat = new THREE.LineBasicMaterial({
+      color: 0xf87171,
+      transparent: true,
+      opacity: 0.95,
     });
     this.beamMat = new THREE.LineBasicMaterial({
       color: 0x7dd3fc,
@@ -335,7 +350,9 @@ export class ButcherScene {
     // 2. Rebuild active piece + laser drop-shadow ghost
     this.activeGroup.clear();
     this.ghostGroup.clear();
-    if (board.active && !board.gameOver) {
+    const isPlaceMode = board.mode === 'place';
+    const hideWellActive = isPlaceMode && !this.studioGroup.visible; // In XR Place Mode, piece lives on pedestal/hand
+    if (!hideWellActive && board.active && !board.gameOver) {
       const a = board.active;
       const mat = this._activeMat(a.color);
       const gy = board.ghostY();
@@ -368,14 +385,16 @@ export class ButcherScene {
         bGeo.setAttribute('position', new THREE.Float32BufferAttribute(beamPts, 3));
         this.ghostGroup.add(new THREE.LineSegments(bGeo, this.beamMat));
       }
+    } else if (isPlaceMode && this.handPreview) {
+      this._renderHandPreview(this.handPreview);
     }
 
-    // 3. Rebuild Next Piece 3D preview
+    // 3. Rebuild Next Piece 3D preview (full-scale & grabbable in Place Mode!)
     this.nextGroup.clear();
-    if (board.nextPiece) {
+    if (board.nextPiece && !this.heldGroup.visible) {
       const np = board.nextPiece;
       const mat = this._activeMat(np.color);
-      const s = 0.52;
+      const s = isPlaceMode ? 0.82 : 0.52;
       let cx = 0, cy = 0, cz = 0;
       for (const [x, y, z] of np.cells) { cx += x; cy += y; cz += z; }
       cx /= np.cells.length; cy /= np.cells.length; cz /= np.cells.length;
@@ -389,6 +408,55 @@ export class ButcherScene {
 
     // 4. Redraw diegetic 3D scoreboard
     this._drawHud(board);
+  }
+
+  // Build full-scale 3D piece mesh attached to the player's hand while carrying in Place Mode
+  setHeldPiece(piece) {
+    this.heldGroup.clear();
+    if (!piece) {
+      this.heldGroup.visible = false;
+      this.handPreview = null;
+      return;
+    }
+    const mat = this._activeMat(piece.color);
+    for (const [x, y, z] of piece.cells) {
+      const m = this._makeCube(mat, true);
+      m.position.set(x * CELL, y * CELL, z * CELL);
+      this.heldGroup.add(m);
+    }
+    this.heldGroup.visible = true;
+  }
+
+  setHandPreview(preview) {
+    this.handPreview = preview;
+    this.ghostGroup.clear();
+    if (preview) this._renderHandPreview(preview);
+  }
+
+  _renderHandPreview(p) {
+    const mat = p.valid ? this.ghostMat : this.ghostBadMat;
+    const edgeMat = p.valid ? this.ghostEdgeMat : this.ghostBadEdgeMat;
+    const beamPts = [];
+    for (const [cx, cy, cz] of p.cells) {
+      const px = p.x + cx;
+      const py = p.y + cy;
+      const pz = p.z + cz;
+      const gPos = this.cellToLocal(px, (p.valid ? p.restY : py) + cy, pz);
+      const gCube = new THREE.Mesh(this.cubeGeo, mat);
+      gCube.position.copy(gPos);
+      gCube.add(new THREE.LineSegments(this.edgeGeo, edgeMat));
+      this.ghostGroup.add(gCube);
+
+      if (p.valid && p.restY < p.y) {
+        const topPos = this.cellToLocal(px, py, pz);
+        beamPts.push(topPos.x, topPos.y - CELL * 0.45, topPos.z, gPos.x, gPos.y + CELL * 0.45, gPos.z);
+      }
+    }
+    if (beamPts.length) {
+      const bGeo = new THREE.BufferGeometry();
+      bGeo.setAttribute('position', new THREE.Float32BufferAttribute(beamPts, 3));
+      this.ghostGroup.add(new THREE.LineSegments(bGeo, this.beamMat));
+    }
   }
 
   _drawHud(board) {
@@ -409,6 +477,9 @@ export class ButcherScene {
     ctx.fillStyle = '#fbbf24';
     ctx.font = '800 32px system-ui, sans-serif';
     ctx.fillText('BUTCHER BLOCKS', 34, 62);
+    ctx.fillStyle = board.mode === 'place' ? '#4ade80' : '#38bdf8';
+    ctx.font = '700 20px system-ui, sans-serif';
+    ctx.fillText(board.mode === 'place' ? 'PLACE MODE' : 'DROP MODE', 352, 60);
 
     ctx.fillStyle = '#94a3b8';
     ctx.font = '700 22px system-ui, sans-serif';

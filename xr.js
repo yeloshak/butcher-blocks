@@ -4,7 +4,8 @@
 // - Direct Right-Grip wrist-twist 90-degree snap rotation + hand slide + haptics
 // - Classic dual-thumbstick + trigger controls in parallel
 import * as THREE from 'three';
-import { CELL } from './scene.js';
+import { CELL, BASE_H } from './scene.js';
+import { GRID_X, GRID_Y, GRID_Z } from './board.js';
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -13,6 +14,55 @@ const _q2 = new THREE.Quaternion();
 const _qDelta = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _invBoardQ = new THREE.Quaternion();
+const _m4 = new THREE.Matrix4();
+const _snapM4 = new THREE.Matrix4();
+
+// Snap any 3D rotation quaternion to the nearest of the 24 exact orthogonal 90-degree cube rotations
+function snapOrthoBasis(quat) {
+  _m4.makeRotationFromQuaternion(quat);
+  const e = _m4.elements; // column-major: col0=[0,1,2], col1=[4,5,6], col2=[8,9,10]
+  const pickAxis = (cx, cy, cz, exclude = -1) => {
+    const vals = [cx, cy, cz];
+    let bestI = 0, bestAbs = -1;
+    for (let i = 0; i < 3; i++) {
+      if (i === exclude) continue;
+      if (Math.abs(vals[i]) > bestAbs) { bestAbs = Math.abs(vals[i]); bestI = i; }
+    }
+    const out = [0, 0, 0];
+    out[bestI] = vals[bestI] >= 0 ? 1 : -1;
+    return { vec: out, idx: bestI };
+  };
+  const c0 = pickAxis(e[0], e[1], e[2]);
+  const c1 = pickAxis(e[4], e[5], e[6], c0.idx);
+  // Cross product c0 x c1 guarantees right-handed det = +1 (never mirrors)
+  const a = c0.vec, b = c1.vec;
+  const c2 = [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  return [a, b, c2];
+}
+
+function applyBasisToCells(cells, basis) {
+  const [c0, c1, c2] = basis;
+  return cells.map(([x, y, z]) => [
+    c0[0] * x + c1[0] * y + c2[0] * z,
+    c0[1] * x + c1[1] * y + c2[1] * z,
+    c0[2] * x + c1[2] * y + c2[2] * z,
+  ]);
+}
+
+function basisToQuat(basis, outQuat) {
+  const [c0, c1, c2] = basis;
+  _snapM4.set(
+    c0[0], c1[0], c2[0], 0,
+    c0[1], c1[1], c2[1], 0,
+    c0[2], c1[2], c2[2], 0,
+    0, 0, 0, 1
+  );
+  return outQuat.setFromRotationMatrix(_snapM4);
+}
 
 export class XRManager {
   constructor(renderer, camera, butcherScene, board, sfx, onStatus) {
@@ -35,13 +85,22 @@ export class XRManager {
     this.rotCD = 0;
     this.prevBtns = { left: [], right: [] };
 
-    // Direct grab & wrist-twist state (Right Grip / Squeeze)
+    // Direct grab & wrist-twist state (Drop Mode Grip) + Place Mode Hand-Carry state
     this.grab = {
       active: false,
       ctrl: null,
       refPos: new THREE.Vector3(),
       refQuat: new THREE.Quaternion(),
       dropArmed: true,
+    };
+
+    this.placeGrab = {
+      active: false,
+      ctrl: null,
+      refQuatLocal: new THREE.Quaternion(),
+      origCells: null,
+      lastKey: '',
+      preview: null,
     };
 
     // Setup two WebXR controller rays / visuals
@@ -60,7 +119,7 @@ export class XRManager {
     );
     ctrl.add(tip);
 
-    // Trigger press (selectstart): place board, retry on game over, or hard drop
+    // Trigger / Hand-Pinch press (selectstart)
     ctrl.addEventListener('selectstart', () => {
       if (!this.session) return;
       if (this.placing) {
@@ -73,7 +132,11 @@ export class XRManager {
         this._pulse(ctrl, 0.5, 40);
         return;
       }
-      // Identify handedness; right trigger = hard drop, left trigger = soft drop
+      if (this.board.mode === 'place') {
+        this._beginPlaceGrab(ctrl);
+        return;
+      }
+      // Drop Mode: right trigger = hard drop, left trigger = soft drop
       const hand = ctrl.userData.handedness;
       if (hand === 'left') {
         this.board.softDrop = true;
@@ -84,14 +147,24 @@ export class XRManager {
     });
 
     ctrl.addEventListener('selectend', () => {
+      if (this.board.mode === 'place') {
+        if (this.placeGrab.active && this.placeGrab.ctrl === ctrl) {
+          this._endPlaceGrab(ctrl);
+        }
+        return;
+      }
       if (ctrl.userData.handedness === 'left') {
         this.board.softDrop = false;
       }
     });
 
-    // Grip press (squeezestart): direct grab & wrist-twist rotate!
+    // Grip press (squeezestart): in Place Mode also grabs from pedestal; in Drop Mode wrist-twist rotates
     ctrl.addEventListener('squeezestart', () => {
       if (!this.session || this.placing || this.board.gameOver) return;
+      if (this.board.mode === 'place') {
+        this._beginPlaceGrab(ctrl);
+        return;
+      }
       this.grab.active = true;
       this.grab.ctrl = ctrl;
       ctrl.getWorldPosition(this.grab.refPos);
@@ -101,6 +174,9 @@ export class XRManager {
     });
 
     ctrl.addEventListener('squeezeend', () => {
+      if (this.placeGrab.active && this.placeGrab.ctrl === ctrl) {
+        this._endPlaceGrab(ctrl);
+      }
       if (this.grab.ctrl === ctrl) {
         this.grab.active = false;
         this.grab.ctrl = null;
@@ -282,13 +358,114 @@ export class XRManager {
       return;
     }
 
-    // 2. Direct Grip Grab & Wrist-Twist 90-degree Snap Rotation
-    if (this.grab.active && this.grab.ctrl && !this.board.gameOver) {
+    // 2. Place Mode hand-carry OR Drop Mode wrist-twist grab
+    if (this.board.mode === 'place') {
+      if (this.placeGrab.active && this.placeGrab.ctrl && !this.board.gameOver) {
+        this._tickPlaceGrab();
+      }
+    } else if (this.grab.active && this.grab.ctrl && !this.board.gameOver) {
       this._tickGrab();
     }
 
     // 3. Thumbstick + Face Button polling (works seamlessly alongside grab)
     this._tickGamepads(dt);
+  }
+
+  _beginPlaceGrab(ctrl) {
+    if (this.placeGrab.active || !this.board.nextPiece) return;
+    this.placeGrab.active = true;
+    this.placeGrab.ctrl = ctrl;
+    this.placeGrab.origCells = this.board.nextPiece.cells.map(c => [...c]);
+    this.placeGrab.lastKey = '';
+    this.placeGrab.preview = null;
+
+    // Record hand's starting orientation in board-local space
+    ctrl.getWorldQuaternion(_q1);
+    this.bs.boardRoot.getWorldQuaternion(_invBoardQ).invert();
+    this.placeGrab.refQuatLocal.copy(_invBoardQ).multiply(_q1);
+
+    this.bs.setHeldPiece(this.board.nextPiece);
+    this.bs.syncBoard(this.board);
+    this.sfx.move();
+    this._pulse(ctrl, 0.35, 24);
+  }
+
+  _tickPlaceGrab() {
+    const ctrl = this.placeGrab.ctrl;
+    ctrl.getWorldPosition(_v1);
+    ctrl.getWorldQuaternion(_q1);
+
+    // Convert hand position into boardRoot local space
+    this.bs.boardRoot.worldToLocal(_v1);
+    this.bs.heldGroup.position.copy(_v1);
+
+    // Compute relative hand rotation in board-local space & snap to nearest 90-deg cube basis
+    this.bs.boardRoot.getWorldQuaternion(_invBoardQ).invert();
+    _q2.copy(_invBoardQ).multiply(_q1); // current hand quat in board-local
+    _qDelta.copy(_q2).multiply(this.placeGrab.refQuatLocal.clone().invert());
+    const basis = snapOrthoBasis(_qDelta);
+    const snappedCells = applyBasisToCells(this.placeGrab.origCells, basis);
+    basisToQuat(basis, this.bs.heldGroup.quaternion);
+
+    // Convert local hand position to nearest well grid coordinates
+    let gx = Math.round(_v1.x / CELL + (GRID_X - 1) / 2);
+    let gy = Math.round((_v1.y - BASE_H) / CELL - 0.5);
+    let gz = Math.round(_v1.z / CELL + (GRID_Z - 1) / 2);
+
+    // Check if hand is over/inside the well (generous 1-cell margin around well perimeter)
+    const overWell = gx >= -1 && gx <= GRID_X && gz >= -1 && gz <= GRID_Z && gy >= -1 && gy <= GRID_Y + 3;
+    if (!overWell) {
+      if (this.placeGrab.preview) {
+        this.placeGrab.preview = null;
+        this.bs.setHandPreview(null);
+      }
+      return;
+    }
+
+    // Clamp (gx, gy, gz) so every voxel of the rotated piece stays inside the 5x5x12 walls
+    let minX = 99, maxX = -99, minY = 99, maxY = -99, minZ = 99, maxZ = -99;
+    for (const [cx, cy, cz] of snappedCells) {
+      if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+      if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+    }
+    gx = Math.max(-minX, Math.min(GRID_X - 1 - maxX, gx));
+    gz = Math.max(-minZ, Math.min(GRID_Z - 1 - maxZ, gz));
+    gy = Math.max(-minY, Math.min(GRID_Y - 1 - maxY, gy));
+
+    const valid = this.board.canPlace(snappedCells, gx, gy, gz);
+    let restY = gy;
+    if (valid) {
+      while (this.board.canPlace(snappedCells, gx, restY - 1, gz)) restY--;
+    }
+
+    const key = `${gx},${gy},${gz},${basis[0].join('')}${basis[1].join('')}`;
+    if (key !== this.placeGrab.lastKey) {
+      this.placeGrab.lastKey = key;
+      this.sfx.move();
+      this._pulse(ctrl, 0.16, 12);
+    }
+
+    const preview = { cells: snappedCells, x: gx, y: gy, z: gz, valid, restY };
+    this.placeGrab.preview = preview;
+    this.bs.setHandPreview(preview);
+  }
+
+  _endPlaceGrab(ctrl) {
+    const p = this.placeGrab.preview;
+    this.placeGrab.active = false;
+    this.placeGrab.ctrl = null;
+    this.placeGrab.preview = null;
+    this.bs.setHeldPiece(null);
+    this.bs.setHandPreview(null);
+
+    if (p && p.valid) {
+      this.board.placeAt(p.cells, p.x, p.y, p.z);
+      this._pulse(ctrl, 0.75, 55);
+    } else {
+      // Released outside well or on blocked cell -> cleanly return piece to pedestal
+      this.bs.syncBoard(this.board);
+    }
   }
 
   _updateHitTest(frame) {
@@ -416,10 +593,23 @@ export class XRManager {
           this.moveCD = 0.17;
         }
 
-        // X button (index 4): Roll 90 deg; Y button (index 5): Reposition board on table!
-        if (gp.buttons[4] && gp.buttons[4].pressed && !prev[4]) {
-          this._rotateCameraRoll(basis, 1);
+        // Left Stick Click (button 3): Toggle Drop Mode <-> Place Mode right inside MR!
+        if (gp.buttons[3] && gp.buttons[3].pressed && !prev[3]) {
+          const nextMode = this.board.mode === 'place' ? 'drop' : 'place';
+          this.board.setMode(nextMode);
+          this.sfx.placeBoard();
+          this._pulse(this.ctrl0, 0.4, 30);
         }
+        // X button (index 4): Roll 90 deg in Drop Mode (or toggle mode in Place Mode)
+        if (gp.buttons[4] && gp.buttons[4].pressed && !prev[4]) {
+          if (this.board.mode === 'place') {
+            this.board.setMode('drop');
+            this.sfx.placeBoard();
+          } else {
+            this._rotateCameraRoll(basis, 1);
+          }
+        }
+        // Y button (index 5): Reposition board on table!
         if (gp.buttons[5] && gp.buttons[5].pressed && !prev[5] && this.isAR) {
           this.startPlacement();
         }

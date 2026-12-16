@@ -8,8 +8,17 @@ export const GRID_Y = 12;
 export class TetrisBoard {
   constructor(callbacks = {}) {
     this.cb = callbacks; // onMove, onRotate, onLock, onHardDrop, onClear(layersInfo), onGameOver, onChange
+    this.mode = 'drop'; // 'drop' (Classic) | 'place' (Grab from pedestal & place in well)
     this.bag = new PieceBag();
     this.reset();
+  }
+
+  setMode(mode) {
+    this.mode = mode === 'place' ? 'place' : 'drop';
+    this.fallTimer = 0;
+    this.lockTimer = 0;
+    this.softDrop = false;
+    this._emit('onChange', this);
   }
 
   reset() {
@@ -176,8 +185,31 @@ export class TetrisBoard {
     this._emit('onChange', this);
   }
 
+  // Used by MR Place Mode: directly commit a hand-placed piece at (x, y, z) with given cells
+  placeAt(cells, x, y, z) {
+    if (this.gameOver || this.paused) return false;
+    if (!this.canPlace(cells, x, y, z)) return false;
+    // Drop straight down from (x, y, z) to resting height so pieces always settle cleanly
+    let restY = y;
+    while (this.canPlace(cells, x, restY - 1, z)) restY--;
+    this.active = {
+      name: this.nextPiece.name,
+      color: this.nextPiece.color,
+      cells: cells.map(c => [...c]),
+      x,
+      y: restY,
+      z,
+    };
+    this.score += 10;
+    this._emit('onHardDrop');
+    this._lockActive();
+    return true;
+  }
+
   tick(dt) {
     if (this.gameOver || this.paused || !this.active) return;
+    // In Place Mode, gravity is off — players grab from the pedestal and place at their own pace
+    if (this.mode === 'place') return;
     const onSurface = !this.canPlace(this.active.cells, this.active.x, this.active.y - 1, this.active.z);
     if (onSurface) {
       this.lockTimer += dt;
