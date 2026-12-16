@@ -130,13 +130,13 @@
 <body>
   <div id="overlay">
     <div class="card">
-      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.3</span></div>
+      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.4</span></div>
       <h1>Butcher Blocks</h1>
       <p class="sub">Anchor a glowing 3D Tetris sculpture onto your kitchen island or coffee table and walk 360° around it.</p>
 
       <div class="modeToggle" role="group" aria-label="Game mode">
-        <button id="modeDrop" class="modeBtn on" type="button">Classic Drop</button>
-        <button id="modePlace" class="modeBtn" type="button">Place Mode (Grab &amp; Place)</button>
+        <button id="modePlace" class="modeBtn on" type="button">Place Mode (Hands / Grab)</button>
+        <button id="modeDrop" class="modeBtn" type="button">Classic Drop</button>
       </div>
 
       <div class="actions">
@@ -146,11 +146,12 @@
       <p id="xrNote"></p>
 
       <div class="controls">
-        <b>Quest 3 MR Controls</b>
+        <b>Quest 3 &amp; Vision Pro Controls</b>
         <ul>
-          <li><b>Place on table:</b> Aim reticle at your island &amp; pull <b>Trigger</b> (press <b>Y</b> anytime to move it).</li>
-          <li><b>Place Mode:</b> Pinch or squeeze <b>Trigger / Grip</b> to lift the block off the Next-Block pedestal, carry &amp; twist it in 3D, then release over the well to drop it!</li>
-          <li><b>Classic Drop:</b> <b>Left Stick</b> moves (360° camera-relative), <b>Right Stick</b> rotates, <b>Grip</b> grabs/twists, <b>Right Trigger / A</b> hard drops. Click <b>Left Stick</b> in MR to swap modes.</li>
+          <li><b>Place on table:</b> Aim the glowing ring at your island &amp; <b>pinch</b> (bare hands) or pull <b>Trigger</b>.</li>
+          <li><b>Hands-Only (Place Mode):</b> <b>Pinch thumb + index</b> to lift the block right between your fingertips, carry &amp; twist your wrist in 3D, release over the well to lock.</li>
+          <li><b>3D Pedestal Buttons:</b> Reach out and <b>poke</b> <b>PLACE/DROP</b>, <b>MOVE</b>, or <b>RESET</b> right below the scoreboard with your index fingertip!</li>
+          <li><b>Controllers:</b> Grip/Trigger grabs, Left/Right Sticks move &amp; rotate, <b>Y</b> repositions board.</li>
         </ul>
         <div style="margin-top:8px"><b>Desktop:</b> Drag to orbit · <b>WASD/Arrows</b> move · <b>Q/E</b> yaw · <b>R/F</b> pitch · <b>Z/C</b> roll · <b>Space</b> drop · <b>G</b> swap mode</div>
       </div>
@@ -172,6 +173,6 @@
   </div>
 
   <div id="toast"></div>
-  <script type="module" src="./main.js?v=0.3"></script>
+  <script type="module" src="./main.js?v=0.4"></script>
 </body>
 </html>

@@ -294,6 +294,94 @@ export class ButcherScene {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -0.045;
     this.nextAnchor.add(ring);
+
+    // 3 tactile 3D buttons below the scoreboard — poke directly with index fingertip or controller ray!
+    this.xrButtons = [];
+    const btnSpecs = [
+      { id: 'mode',    label: 'MODE: DROP',  color: '#38bdf8', y: BASE_H + 0.036, xOff: -0.062 },
+      { id: 'move',    label: 'MOVE',        color: '#fbbf24', y: BASE_H + 0.036, xOff:  0.012 },
+      { id: 'restart', label: 'RESET',       color: '#f87171', y: BASE_H + 0.036, xOff:  0.074 },
+    ];
+    const btnGroup = new THREE.Group();
+    btnGroup.position.set(sideX, 0, 0.04);
+    btnGroup.rotation.y = -0.32;
+    this.boardRoot.add(btnGroup);
+    for (const sp of btnSpecs) {
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 96;
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const bw = sp.id === 'mode' ? 0.088 : 0.052;
+      const bh = 0.032;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(bw, bh, 0.012),
+        [
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
+          new THREE.MeshBasicMaterial({ map: tex }),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
+        ]
+      );
+      mesh.position.set(sp.xOff, sp.y, 0.006);
+      btnGroup.add(mesh);
+      const entry = { id: sp.id, label: sp.label, color: sp.color, mesh, canvas: c, ctx: c.getContext('2d'), tex, w: bw, h: bh, hot: false };
+      this._drawXRButton(entry);
+      this.xrButtons.push(entry);
+    }
+
+    // Glowing fingertip cursor beads (visible in hands-only mode so pinch & poke feel crisp)
+    this.handDots = {
+      left: this._makeHandDot(),
+      right: this._makeHandDot(),
+    };
+    this.scene.add(this.handDots.left, this.handDots.right);
+  }
+
+  _makeHandDot() {
+    const m = new THREE.Mesh(
+      new THREE.SphereGeometry(0.01, 14, 14),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 })
+    );
+    m.visible = false;
+    return m;
+  }
+
+  _drawXRButton(btn) {
+    const ctx = btn.ctx;
+    ctx.clearRect(0, 0, 256, 96);
+    ctx.fillStyle = btn.hot ? 'rgba(56, 189, 248, 0.45)' : 'rgba(15, 23, 42, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(4, 4, 248, 88, 18);
+    ctx.fill();
+    ctx.strokeStyle = btn.hot ? '#ffffff' : btn.color;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 32px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(btn.label, 128, 50);
+    btn.tex.needsUpdate = true;
+  }
+
+  updateXRModeButton(mode) {
+    const btn = this.xrButtons.find(b => b.id === 'mode');
+    if (!btn) return;
+    btn.label = mode === 'place' ? 'PLACE' : 'DROP';
+    btn.color = mode === 'place' ? '#4ade80' : '#38bdf8';
+    this._drawXRButton(btn);
+  }
+
+  setXRButtonHot(id) {
+    for (const b of this.xrButtons) {
+      const want = b.id === id;
+      if (b.hot !== want) {
+        b.hot = want;
+        this._drawXRButton(b);
+      }
+    }
   }
 
   _buildReticle() {
@@ -406,8 +494,9 @@ export class ButcherScene {
       }
     }
 
-    // 4. Redraw diegetic 3D scoreboard
+    // 4. Redraw diegetic 3D scoreboard + mode button
     this._drawHud(board);
+    this.updateXRModeButton(board.mode);
   }
 
   // Build full-scale 3D piece mesh attached to the player's hand while carrying in Place Mode

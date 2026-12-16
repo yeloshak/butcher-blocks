@@ -58,9 +58,16 @@ board = new TetrisBoard({
   },
 });
 
-// Start paused on title overlay until player clicks Play or Enter MR
+// Start paused on title overlay; restore last mode (defaults to Place Mode for effortless bare-hand play)
 board.paused = true;
+try {
+  const savedMode = localStorage.getItem('bb-mode');
+  board.setMode(savedMode === 'drop' ? 'drop' : 'place');
+} catch (_) {
+  board.setMode('place');
+}
 bs.syncBoard(board);
+updateDesktopHud(board);
 
 const xr = new XRManager(renderer, camera, bs, board, sfx, status => {
   if (status === 'placing') {
@@ -141,17 +148,20 @@ $('btnDesktop').onclick = () => {
 
 $('modeDrop').onclick = () => {
   board.setMode('drop');
+  try { localStorage.setItem('bb-mode', 'drop'); } catch (_) {}
   showToast('Classic Drop Mode');
 };
 
 $('modePlace').onclick = () => {
   board.setMode('place');
-  showToast('Place Mode: grab from the Next Block pedestal & drop in the well');
+  try { localStorage.setItem('bb-mode', 'place'); } catch (_) {}
+  showToast('Place Mode: pinch to grab from the Next Block pedestal & place in the well');
 };
 
 $('btnMode').onclick = () => {
   const next = board.mode === 'place' ? 'drop' : 'place';
   board.setMode(next);
+  try { localStorage.setItem('bb-mode', next); } catch (_) {}
   showToast(next === 'place' ? 'Place Mode (No Gravity)' : 'Classic Drop Mode');
 };
 
