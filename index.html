@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Butcher Blocks — 3D Mixed-Reality Tetris</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='88'%3E%F0%9F%A7%8A%3C/text%3E%3C/svg%3E">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: rgba(15, 23, 42, 0.88);
+    --gold: #fbbf24;
+    --cyan: #38bdf8;
+    --ink: #f8fafc;
+    --mut: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  canvas { display: block; }
+  [hidden] { display: none !important; }
+
+  #overlay {
+    position: fixed; inset: 0; z-index: 10;
+    display: grid; place-items: center; padding: 20px;
+    background: radial-gradient(circle at 50% 35%, rgba(15, 23, 42, 0.55), rgba(15, 23, 42, 0.88));
+    backdrop-filter: blur(8px);
+  }
+  .card {
+    width: min(500px, 100%);
+    background: var(--panel);
+    border: 1.5px solid rgba(251, 191, 36, 0.45);
+    border-radius: 22px;
+    padding: 26px 28px;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+  }
+  .eyebrow {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; font-weight: 700; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--gold); margin-bottom: 6px;
+  }
+  h1 {
+    margin: 0 0 8px; font-size: 38px; line-height: 1.05; letter-spacing: -0.02em;
+  }
+  .sub { margin: 0 0 18px; color: var(--mut); font-size: 14.5px; }
+  .actions { display: grid; gap: 10px; margin-bottom: 14px; }
+  button {
+    font: inherit; cursor: pointer; border: 0; border-radius: 14px;
+    padding: 13px 18px; font-weight: 700; transition: transform 0.12s, opacity 0.12s;
+  }
+  button:active { transform: scale(0.98); }
+  .primary {
+    background: linear-gradient(135deg, #f59e0b, #fbbf24);
+    color: #1e1304; font-size: 16.5px;
+    box-shadow: 0 10px 26px rgba(245, 158, 11, 0.35);
+  }
+  .primary:disabled {
+    background: #334155; color: #94a3b8; cursor: not-allowed; box-shadow: none;
+  }
+  .secondary {
+    background: rgba(56, 189, 248, 0.16); color: #e0f2fe;
+    border: 1px solid rgba(56, 189, 248, 0.4);
+  }
+  #xrNote { font-size: 13px; color: var(--mut); margin: 0 0 16px; }
+
+  .controls {
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    border-radius: 14px; padding: 12px 14px; font-size: 13px; color: #cbd5e1;
+  }
+  .controls b { color: var(--gold); }
+  .controls ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+
+  #hud {
+    position: fixed; top: 16px; left: 16px; right: 16px; z-index: 5;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    pointer-events: none;
+  }
+  .hudBox {
+    pointer-events: auto;
+    background: var(--panel);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    border-radius: 16px; padding: 10px 14px;
+    display: flex; gap: 18px; align-items: center;
+  }
+  .stat small { display: block; font-size: 11px; color: var(--mut); text-transform: uppercase; letter-spacing: 0.08em; }
+  .stat b { font-size: 22px; }
+  .hudBtns { pointer-events: auto; display: flex; gap: 8px; }
+  .chip {
+    background: var(--panel); color: var(--ink);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 999px; padding: 8px 14px; font-size: 13px;
+  }
+
+  #toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    z-index: 20; background: rgba(15, 23, 42, 0.92);
+    border: 1px solid var(--gold); color: #fef3c7;
+    padding: 9px 18px; border-radius: 999px; font-weight: 700;
+    opacity: 0; pointer-events: none; transition: opacity 0.22s;
+    white-space: nowrap;
+  }
+  #toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+  <div id="overlay">
+    <div class="card">
+      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.1</span></div>
+      <h1>Butcher Blocks</h1>
+      <p class="sub">Anchor a glowing 3D Tetris sculpture onto your kitchen island or coffee table and walk 360° around it.</p>
+
+      <div class="actions">
+        <button id="btnXR" class="primary" disabled>Checking WebXR…</button>
+        <button id="btnDesktop" class="secondary">Play on Desktop (360° Orbit Preview)</button>
+      </div>
+      <p id="xrNote"></p>
+
+      <div class="controls">
+        <b>Quest 3 MR Controls</b>
+        <ul>
+          <li><b>Place on table:</b> Aim reticle at your island &amp; pull <b>Trigger</b> (press <b>Y</b> anytime to move it).</li>
+          <li><b>Direct Grab:</b> Hold <b>Grip</b> — slide hand to move, <b>twist wrist 90°</b> to snap-rotate, flick down to drop.</li>
+          <li><b>Sticks:</b> <b>Left Stick</b> moves (always relative to where you stand), <b>Right Stick</b> rotates, <b>Right Trigger / A</b> hard drops, <b>Left Trigger</b> soft drops.</li>
+        </ul>
+        <div style="margin-top:8px"><b>Desktop:</b> Drag to orbit · <b>WASD/Arrows</b> move · <b>Q/E</b> yaw · <b>R/F</b> pitch · <b>Z/C</b> roll · <b>Space</b> drop</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="hud" hidden>
+    <div class="hudBox">
+      <div class="stat"><small>Score</small><b id="hScore">0</b></div>
+      <div class="stat"><small>Layers</small><b id="hLayers">0</b></div>
+      <div class="stat"><small>Level</small><b id="hLevel">1</b></div>
+    </div>
+    <div class="hudBtns">
+      <button id="btnMute" class="chip">Sound: On</button>
+      <button id="btnRestart" class="chip">Restart</button>
+      <button id="btnMenu" class="chip">Menu</button>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+  <script type="module" src="./main.js?v=0.1"></script>
+</body>
+</html>
