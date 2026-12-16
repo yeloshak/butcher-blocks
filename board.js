@@ -29,7 +29,7 @@ export class TetrisBoard {
     this.nextPiece = this.bag.next();
     this.active = null;
     this.spawn();
-    this._emit('onChange');
+    this._emit('onChange', this);
   }
 
   _emit(name, arg) {
@@ -83,7 +83,7 @@ export class TetrisBoard {
       this.lockTimer = Math.max(0, this.lockTimer - 0.18);
       this._emit('onMove');
     }
-    this._emit('onChange');
+    this._emit('onChange', this);
     return true;
   }
 
@@ -98,7 +98,7 @@ export class TetrisBoard {
         this.active.z += kz;
         this.lockTimer = Math.max(0, this.lockTimer - 0.22);
         this._emit('onRotate');
-        this._emit('onChange');
+        this._emit('onChange', this);
         return true;
       }
     }
@@ -173,7 +173,7 @@ export class TetrisBoard {
     } else {
       this.spawn();
     }
-    this._emit('onChange');
+    this._emit('onChange', this);
   }
 
   tick(dt) {

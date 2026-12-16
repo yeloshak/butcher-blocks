@@ -50,9 +50,11 @@ board = new TetrisBoard({
     sfx.gameOver();
     showToast('Stack full — press Space or Trigger to retry');
   },
-  onChange: () => {
-    bs.syncBoard(board);
-    updateDesktopHud();
+  onChange: b => {
+    const target = b || board;
+    if (!target) return;
+    bs.syncBoard(target);
+    updateDesktopHud(target);
   },
 });
 
@@ -85,10 +87,11 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('on'), 2200);
 }
 
-function updateDesktopHud() {
-  $('hScore').textContent = board.score;
-  $('hLayers').textContent = board.layersCleared;
-  $('hLevel').textContent = board.level;
+function updateDesktopHud(b = board) {
+  if (!b) return;
+  $('hScore').textContent = b.score;
+  $('hLayers').textContent = b.layersCleared;
+  $('hLevel').textContent = b.level;
 }
 
 // Detect WebXR capabilities and label the main CTA clearly
