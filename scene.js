@@ -276,8 +276,12 @@ export class ButcherScene {
   }
 
   _buildHudPedestal() {
-    // Sleek floating scoreboard & Next-Piece pedestal tucked right beside the block
-    const sideX = (GRID_X * CELL) / 2 + 0.145;
+    // 360-degree orbiting side wing: smoothly glides around the butcher block to stay facing you on your right!
+    this.orbitWing = new THREE.Group();
+    this.boardRoot.add(this.orbitWing);
+    this.wingAngle = 0;
+
+    const sideX = (GRID_X * CELL) / 2 + 0.165;
 
     // Scoreboard canvas texture
     this.hudCanvas = document.createElement('canvas');
@@ -292,15 +296,15 @@ export class ButcherScene {
       new THREE.PlaneGeometry(0.20, 0.125),
       new THREE.MeshBasicMaterial({ map: this.hudTex, transparent: true, side: THREE.DoubleSide })
     );
-    hudMesh.position.set(sideX + 0.02, BASE_H + 0.165, 0.04);
+    hudMesh.position.set(sideX, BASE_H + 0.165, 0.05);
     hudMesh.rotation.y = -0.32;
-    this.boardRoot.add(hudMesh);
+    this.orbitWing.add(hudMesh);
     this.hudMesh = hudMesh;
 
     // Next-piece floating holographic pedestal
     this.nextAnchor = new THREE.Group();
-    this.nextAnchor.position.set(sideX + 0.02, BASE_H + 0.34, 0.04);
-    this.boardRoot.add(this.nextAnchor);
+    this.nextAnchor.position.set(sideX, BASE_H + 0.34, 0.05);
+    this.orbitWing.add(this.nextAnchor);
 
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.048, 0.058, 32),
@@ -324,9 +328,10 @@ export class ButcherScene {
       { id: 'rotZ',    label: 'ROLL ↻', color: '#f472b6', y: BASE_H + 0.028, xOff:  0.072, w: 0.062 },
     ];
     const btnGroup = new THREE.Group();
-    btnGroup.position.set(sideX + 0.02, 0, 0.04);
+    btnGroup.position.set(sideX, 0, 0.05);
     btnGroup.rotation.y = -0.32;
-    this.boardRoot.add(btnGroup);
+    this.orbitWing.add(btnGroup);
+    this.btnGroup = btnGroup;
     for (const sp of btnSpecs) {
       const c = document.createElement('canvas');
       c.width = 256; c.height = 96;
@@ -669,6 +674,26 @@ export class ButcherScene {
     this.isAR = !!isAR;
     this.studioGroup.visible = !this.inXR;
     this.vrPlinth.visible = this.inXR && !this.isAR;
+  }
+
+  // Smoothly orbit scoreboard, Next-Block pedestal, and buttons around the butcher block to always face the player!
+  // Pass lockWing=true while a hand is reaching near the wing or holding a block so buttons never run away from your finger.
+  updateWingFacing(viewerWorldPos, dt, lockWing = false) {
+    if (!this.orbitWing || lockWing || !viewerWorldPos) return;
+    const loc = this.boardRoot.worldToLocal(viewerWorldPos.clone());
+    if (Math.hypot(loc.x, loc.z) < 0.12) return;
+    const target = Math.atan2(loc.x, loc.z);
+    let diff = target - this.wingAngle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    // Deadzone (~10 deg) prevents micro-drifting while you stand still; smoothly tracks when you walk around the island
+    if (Math.abs(diff) < 0.17) return;
+    this.wingAngle += diff * Math.min(1, dt * 4.5);
+    this.orbitWing.rotation.y = this.wingAngle;
+    // Keep the Next-Piece preview aligned to true board axes (counter-rotate inside orbitWing) in Place Mode
+    if (this.lastBoardMode === 'place') {
+      this.nextGroup.rotation.y = -this.wingAngle;
+    }
   }
 
   tick(dt) {

@@ -286,7 +286,10 @@ renderer.setAnimationLoop((now, frame) => {
   xr.tick(dt, frame);
   board.tick(dt);
   bs.tick(dt);
-  if (!xr.session) orbit.update();
+  if (!xr.session) {
+    orbit.update();
+    bs.updateWingFacing(camera.position, dt, false);
+  }
 
   renderer.render(bs.scene, camera);
 });
