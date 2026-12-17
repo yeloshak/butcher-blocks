@@ -1,69 +1,42 @@
-// Quest 3 & Apple Vision Pro WebXR controller:
+// Quest 3 & Apple Vision Pro WebXR controller (v0.5):
 // - Auto-negotiates reference space ('local-floor' on Quest 3, 'local' on Vision Pro)
-// - Surface hit-test placement onto kitchen island / coffee table (with instant fallback)
-// - True joint-based hand tracking (thumb-tip + index-finger-tip pinch w/ hysteresis + wrist rotation)
-// - Tactile 3D fingertip-poke & ray-click buttons right on the butcher-block pedestal
+// - Auto-positions board in front of actual head gaze on Vision Pro (never buried on the floor!)
+// - True joint-based hand tracking (thumb-tip + index-finger-tip pinch w/ hysteresis + wrist joint)
+// - Symmetric angle-axis 90-deg wrist ratchet (zero Euler bias) + persistent orientation on release
+// - Off-hand pinch spins Yaw +90 deg while holding; 2-row 3D poke deck (UNDO, MODE, MOVE, RESET + YAW/PITCH/ROLL)
 // - Full Quest 3 Touch controller support (Grip grab, dual thumbsticks, haptics) in parallel
 import * as THREE from 'three';
 import { CELL, BASE_H } from './scene.js';
 import { GRID_X, GRID_Y, GRID_Z } from './board.js';
+import { rotateCells } from './pieces.js';
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
+const _qInv = new THREE.Quaternion();
 const _qDelta = new THREE.Quaternion();
-const _euler = new THREE.Euler();
 const _invBoardQ = new THREE.Quaternion();
-const _m4 = new THREE.Matrix4();
-const _snapM4 = new THREE.Matrix4();
 const _raycaster = new THREE.Raycaster();
 
-// Snap any 3D rotation quaternion to the nearest of the 24 exact orthogonal 90-degree cube rotations
-function snapOrthoBasis(quat) {
-  _m4.makeRotationFromQuaternion(quat);
-  const e = _m4.elements;
-  const pickAxis = (cx, cy, cz, exclude = -1) => {
-    const vals = [cx, cy, cz];
-    let bestI = 0, bestAbs = -1;
-    for (let i = 0; i < 3; i++) {
-      if (i === exclude) continue;
-      if (Math.abs(vals[i]) > bestAbs) { bestAbs = Math.abs(vals[i]); bestI = i; }
-    }
-    const out = [0, 0, 0];
-    out[bestI] = vals[bestI] >= 0 ? 1 : -1;
-    return { vec: out, idx: bestI };
-  };
-  const c0 = pickAxis(e[0], e[1], e[2]);
-  const c1 = pickAxis(e[4], e[5], e[6], c0.idx);
-  const a = c0.vec, b = c1.vec;
-  const c2 = [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-  return [a, b, c2];
-}
+// Pure symmetric angle-axis extraction from a unit delta quaternion (zero Euler order bias!)
+function extractDominantAxisAngle(q) {
+  let x = q.x, y = q.y, z = q.z, w = q.w;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  w = Math.max(-1, Math.min(1, w));
+  const angle = 2 * Math.acos(w);
+  const s = Math.sqrt(Math.max(1e-8, 1 - w * w));
+  const ax = x / s, ay = y / s, az = z / s;
+  const absX = Math.abs(ax), absY = Math.abs(ay), absZ = Math.abs(az);
 
-function applyBasisToCells(cells, basis) {
-  const [c0, c1, c2] = basis;
-  return cells.map(([x, y, z]) => [
-    c0[0] * x + c1[0] * y + c2[0] * z,
-    c0[1] * x + c1[1] * y + c2[1] * z,
-    c0[2] * x + c1[2] * y + c2[2] * z,
-  ]);
-}
+  // Require clear axis dominance (>= 0.68 of unit vector, i.e., within ~47 deg of axis) so diagonal wobbles don't misfire
+  let axis = 'y', dir = 1, mag = absY;
+  if (absX >= absY && absX >= absZ) { axis = 'x'; dir = ax >= 0 ? 1 : -1; mag = absX; }
+  else if (absY >= absX && absY >= absZ) { axis = 'y'; dir = ay >= 0 ? 1 : -1; mag = absY; }
+  else { axis = 'z'; dir = az >= 0 ? 1 : -1; mag = absZ; }
 
-function basisToQuat(basis, outQuat) {
-  const [c0, c1, c2] = basis;
-  _snapM4.set(
-    c0[0], c1[0], c2[0], 0,
-    c0[1], c1[1], c2[1], 0,
-    c0[2], c1[2], c2[2], 0,
-    0, 0, 0, 1
-  );
-  return outQuat.setFromRotationMatrix(_snapM4);
+  return { angle, axis, dir, mag };
 }
 
 export class XRManager {
@@ -79,17 +52,18 @@ export class XRManager {
     this.isAR = false;
     this.refType = 'local-floor';
     this.placing = false;
+    this.needsVRPlace = false;
     this.hitTestSource = null;
     this.hitTestRequested = false;
     this.hasHitPose = false;
+    this.hasJointPose = false;
 
-    // Input repeat / edge-detection state
     this.moveCD = 0;
     this.rotCD = 0;
     this.prevBtns = { left: [], right: [] };
     this.lastBtnTap = 0;
 
-    // Joint-based bare-hand pinch state (Quest 3 hand tracking & Vision Pro)
+    // Joint-based bare-hand tracking state
     this.handPinch = { left: false, right: false };
     this.pokeArm = { left: true, right: true };
 
@@ -98,21 +72,23 @@ export class XRManager {
       active: false,
       ctrl: null,
       refPos: new THREE.Vector3(),
-      refQuat: new THREE.Quaternion(),
+      refQuatLocal: new THREE.Quaternion(),
+      rotLockUntil: 0,
       dropArmed: true,
     };
 
-    // Place Mode carry state (works identically for bare-hand joint pinch OR controller Grip/Trigger!)
+    // Place Mode carry state (symmetric angle-axis 90-deg ratchet + persistent cells!)
     this.placeGrab = {
       active: false,
       source: null, // 'hand-left' | 'hand-right' | THREE.Group (controller)
       refQuatLocal: new THREE.Quaternion(),
-      origCells: null,
+      workingCells: null,
+      color: 0xffffff,
+      rotLockUntil: 0,
       lastKey: '',
       preview: null,
     };
 
-    // Setup two WebXR controller objects (for Touch controllers + gaze/ray fallback)
     this.ctrl0 = renderer.xr.getController(0);
     this.ctrl1 = renderer.xr.getController(1);
     this._setupController(this.ctrl0);
@@ -130,14 +106,13 @@ export class XRManager {
 
     ctrl.addEventListener('selectstart', () => {
       if (!this.session) return;
-      // If this inputSource is a real tracked hand with joints, fingerPinch() handles it with exact fingertip coords!
+      // When real WebXR Hand Tracking joints are active, _tickBareHands handles pinch with exact fingertip positions
       if (ctrl.userData.isHand && this.hasJointPose) return;
 
       if (this.placing) {
         this._confirmPlacement();
         return;
       }
-      // Check if pointing at one of the 3 pedestal 3D buttons
       if (this._tryRayClickButton(ctrl)) return;
 
       if (this.board.gameOver) {
@@ -151,8 +126,7 @@ export class XRManager {
         this._beginPlaceGrab(ctrl, _q1);
         return;
       }
-      const hand = ctrl.userData.handedness;
-      if (hand === 'left') {
+      if (ctrl.userData.handedness === 'left') {
         this.board.softDrop = true;
       } else {
         this.board.hardDrop();
@@ -183,7 +157,10 @@ export class XRManager {
       this.grab.active = true;
       this.grab.ctrl = ctrl;
       ctrl.getWorldPosition(this.grab.refPos);
-      ctrl.getWorldQuaternion(this.grab.refQuat);
+      ctrl.getWorldQuaternion(_q1);
+      this.bs.boardRoot.getWorldQuaternion(_invBoardQ).invert();
+      this.grab.refQuatLocal.copy(_invBoardQ).multiply(_q1);
+      this.grab.rotLockUntil = 0;
       this.grab.dropArmed = true;
       this._pulse(ctrl, 0.25, 20);
     });
@@ -202,7 +179,6 @@ export class XRManager {
       ctrl.userData.handedness = e.data.handedness || 'right';
       ctrl.userData.gamepad = e.data.gamepad || null;
       ctrl.userData.isHand = !!e.data.hand;
-      // Hide controller ray bead when using bare hands (we render fingertip beads instead!)
       if (ctrl.userData.tip) ctrl.userData.tip.visible = !e.data.hand;
     });
     ctrl.addEventListener('disconnected', () => {
@@ -220,7 +196,7 @@ export class XRManager {
     _raycaster.set(_v1, _v2);
     const meshes = this.bs.xrButtons.map(b => b.mesh);
     const hits = _raycaster.intersectObjects(meshes, false);
-    if (!hits.length || hits[0].distance > 2.2) return false;
+    if (!hits.length || hits[0].distance > 2.4) return false;
     const hitBtn = this.bs.xrButtons.find(b => b.mesh === hits[0].object);
     if (!hitBtn) return false;
     this._triggerXRButton(hitBtn.id, ctrl);
@@ -229,20 +205,23 @@ export class XRManager {
 
   _triggerXRButton(id, ctrl = null) {
     const now = performance.now();
-    if (now - this.lastBtnTap < 420) return;
+    if (now - this.lastBtnTap < 340) return;
     this.lastBtnTap = now;
     if (ctrl) this._pulse(ctrl, 0.45, 30);
 
-    if (id === 'mode') {
+    if (id === 'undo') {
+      if (this.placeGrab.active) this._cancelPlaceGrab();
+      if (!this.board.undo()) this.sfx.move();
+    } else if (id === 'mode') {
       if (this.placeGrab.active) this._cancelPlaceGrab();
       const next = this.board.mode === 'place' ? 'drop' : 'place';
       this.board.setMode(next);
+      try { localStorage.setItem('bb-mode', next); } catch (_) {}
       this.sfx.placeBoard();
     } else if (id === 'move') {
       if (this.placeGrab.active) this._cancelPlaceGrab();
       if (this.isAR) this.startPlacement();
       else {
-        // In Vision Pro / VR mode, recenter the butcher block directly in front of you!
         this._placeInFrontOfHead();
         this.sfx.placeBoard();
       }
@@ -251,6 +230,32 @@ export class XRManager {
       this.board.reset();
       this.board.paused = false;
       this.sfx.placeBoard();
+    } else if (id === 'rotY') {
+      this._rotateActiveOrNext('y', 1);
+    } else if (id === 'rotX') {
+      const b = this.cameraBasisOnBoard();
+      const axis = b.rx !== 0 ? 'x' : 'z';
+      const sign = b.rx !== 0 ? b.rx : b.rz;
+      this._rotateActiveOrNext(axis, sign);
+    } else if (id === 'rotZ') {
+      const b = this.cameraBasisOnBoard();
+      const axis = b.fx !== 0 ? 'x' : 'z';
+      const sign = b.fx !== 0 ? b.fx : b.fz;
+      this._rotateActiveOrNext(axis, sign);
+    }
+  }
+
+  _rotateActiveOrNext(axis, dir) {
+    if (this.placeGrab.active && this.placeGrab.workingCells) {
+      this.placeGrab.workingCells = rotateCells(this.placeGrab.workingCells, axis, dir);
+      this.bs.updateHeldCells(this.placeGrab.workingCells, this.placeGrab.color);
+      this.sfx.rotate();
+      return;
+    }
+    if (this.board.mode === 'place') {
+      this.board.rotateNext(axis, dir);
+    } else {
+      this.board.rotate(axis, dir);
     }
   }
 
@@ -292,8 +297,9 @@ export class XRManager {
     this.hitTestRequested = false;
     this.hasHitPose = false;
     this.hasJointPose = false;
+    this.needsVRPlace = false;
 
-    // Auto-negotiate reference space (Quest 3 loves 'local-floor'; Vision Pro may prefer 'local')
+    // Auto-negotiate reference space (Quest 3 loves 'local-floor'; Vision Pro loves 'local')
     let okRef = null;
     const candidates = this.isAR ? ['local-floor', 'local', 'viewer'] : ['local', 'local-floor', 'viewer'];
     for (const t of candidates) {
@@ -307,12 +313,14 @@ export class XRManager {
     this.renderer.xr.setReferenceSpaceType(this.refType);
     await this.renderer.xr.setSession(session);
 
-    this.renderer.setClearColor(0x000000, this.isAR ? 0 : 1);
-    this.bs.setXRMode(this.isAR);
+    // Transparent passthrough for Quest 3 AR; sleek twilight blue studio for Vision Pro VR (never pitch black!)
+    this.renderer.setClearColor(this.isAR ? 0x000000 : 0x142033, this.isAR ? 0 : 1);
+    this.bs.setXRMode(true, this.isAR);
 
     session.addEventListener('end', () => {
       this.session = null;
       this.placing = false;
+      this.needsVRPlace = false;
       this.hitTestSource = null;
       this.hitTestRequested = false;
       this.handPinch.left = false;
@@ -324,22 +332,21 @@ export class XRManager {
       this.bs.boardRoot.visible = true;
       this.bs.boardRoot.position.set(0, 0, 0);
       this.bs.boardRoot.rotation.set(0, 0, 0);
-      this.bs.setXRMode(false);
+      this.bs.setXRMode(false, false);
       this.renderer.setClearColor(0x0f172a, 1);
       this.board.paused = false;
+      this.bs.syncBoard(this.board);
       this.onStatus('desktop');
     });
 
     if (this.isAR) {
       this.startPlacement();
     } else {
-      // Vision Pro / VR mode: place directly in front at comfortable tabletop height
-      const y = this.refType === 'local' ? -0.36 : 0.85;
-      this.bs.boardRoot.position.set(0, y, -0.68);
-      this.bs.boardRoot.rotation.set(0, 0, 0);
-      this.bs.boardRoot.visible = true;
+      // Vision Pro / VR mode: place directly in front of actual head pose on the first XR frame!
+      this.needsVRPlace = true;
       this.placing = false;
       this.board.paused = false;
+      this.bs.boardRoot.visible = true;
       this.bs.syncBoard(this.board);
       this.onStatus('playing-vr');
     }
@@ -360,10 +367,11 @@ export class XRManager {
     _v2.y = 0;
     if (_v2.lengthSq() < 1e-4) _v2.set(0, 0, -1);
     _v2.normalize();
+    // 62 cm in front of head, 34 cm below eye level — comfortable arm's reach for hand tracking!
     this.bs.boardRoot.position.set(
-      _v1.x + _v2.x * 0.68,
-      _v1.y - 0.42,
-      _v1.z + _v2.z * 0.68
+      _v1.x + _v2.x * 0.62,
+      _v1.y - 0.34,
+      _v1.z + _v2.z * 0.62
     );
     const dx = _v1.x - this.bs.boardRoot.position.x;
     const dz = _v1.z - this.bs.boardRoot.position.z;
@@ -410,10 +418,20 @@ export class XRManager {
   tick(dt, frame) {
     if (!this.session) return;
 
-    // 1. Bare-hand joint tracking (runs in ALL states so pinch-to-place & fingertip-poke work with hands only!)
+    // On Vision Pro / VR, wait for first real viewerPose so board lands cleanly right in front of your face
+    if (this.needsVRPlace && frame) {
+      const rs = this.renderer.xr.getReferenceSpace();
+      if (rs && frame.getViewerPose(rs)) {
+        this.needsVRPlace = false;
+        this._placeInFrontOfHead();
+        this.sfx.placeBoard();
+      }
+    }
+
+    // 1. Bare-hand joint tracking (Quest 3 & Vision Pro)
     const hands = this._tickBareHands(frame);
 
-    // 2. Hit-test reticle update while placing onto kitchen island / coffee table
+    // 2. Hit-test reticle update while placing on kitchen island / coffee table
     if (this.placing && frame) {
       this._updateHitTest(frame);
       if (!this.hasHitPose) {
@@ -424,15 +442,15 @@ export class XRManager {
         if (_v2.lengthSq() < 1e-4) _v2.set(0, 0, -1);
         _v2.normalize();
         this.bs.reticle.position.set(
-          _v1.x + _v2.x * 0.72,
-          _v1.y - 0.46,
-          _v1.z + _v2.z * 0.72
+          _v1.x + _v2.x * 0.68,
+          _v1.y - 0.38,
+          _v1.z + _v2.z * 0.68
         );
       }
       return;
     }
 
-    // 3. Place Mode carry (either bare hand OR controller)
+    // 3. Place Mode carry (bare hand OR controller)
     if (this.board.mode === 'place') {
       if (this.placeGrab.active && !this.board.gameOver) {
         if (this.placeGrab.source === 'hand-left' && hands.left) {
@@ -453,8 +471,6 @@ export class XRManager {
     this._tickGamepads(dt);
   }
 
-  // Reads exact thumb-tip, index-finger-tip, and wrist joint poses directly from WebXR Hand Tracking
-  // (works on both Quest 3 bare hands and Apple Vision Pro!)
   _tickBareHands(frame) {
     const out = { left: null, right: null };
     this.bs.handDots.left.visible = false;
@@ -484,7 +500,6 @@ export class XRManager {
       const ip = pi.transform.position;
       const dist = Math.hypot(tp.x - ip.x, tp.y - ip.y, tp.z - ip.z);
 
-      // Hysteresis pinch threshold: 2.4 cm to engage, 4.0 cm to release (prevents accidental drops!)
       const wasPinched = this.handPinch[side];
       const nowPinched = wasPinched ? dist < 0.040 : dist < 0.024;
       this.handPinch[side] = nowPinched;
@@ -497,20 +512,20 @@ export class XRManager {
 
       out[side] = { pinchPos, indexPos, wristQuat, pinched: nowPinched };
 
-      // Show glowing fingertip bead (gold while pinched, cyan when open)
       const dot = this.bs.handDots[side];
       dot.visible = true;
       dot.position.copy(nowPinched ? pinchPos : indexPos);
       dot.material.color.setHex(nowPinched ? 0xfbbf24 : 0x38bdf8);
       dot.scale.setScalar(nowPinched ? 1.35 : 1.0);
 
-      // Check fingertip poke on the 3 pedestal 3D buttons (when not holding a block & not placing)
-      if (!this.placing && !this.placeGrab.active) {
+      // Fingertip poke on the 2-row 3D button deck (works whenever not actively holding a block with THIS hand)
+      const thisHandHolding = this.placeGrab.active && this.placeGrab.source === ('hand-' + side);
+      if (!this.placing && !thisHandHolding) {
         let touchingAny = false;
         for (const btn of this.bs.xrButtons) {
           btn.mesh.getWorldPosition(_v1);
           const bd = indexPos.distanceTo(_v1);
-          if (bd < 0.065) hotBtnId = btn.id;
+          if (bd < 0.060) hotBtnId = btn.id;
           if (bd < 0.036) {
             touchingAny = true;
             if (this.pokeArm[side]) {
@@ -530,10 +545,14 @@ export class XRManager {
         } else if (this.board.gameOver) {
           this.board.reset();
           this.sfx.placeBoard();
-        } else if (this.board.mode === 'place' && !this.placeGrab.active) {
-          this._beginPlaceGrab(srcKey, wristQuat);
+        } else if (this.board.mode === 'place') {
+          if (!this.placeGrab.active) {
+            this._beginPlaceGrab(srcKey, wristQuat);
+          } else if (this.placeGrab.source !== srcKey) {
+            // Off-hand pinch while holding a piece = instant clean Yaw +90 deg spin!
+            this._rotateActiveOrNext('y', 1);
+          }
         } else if (this.board.mode === 'drop') {
-          // In Drop Mode with bare hands: right pinch = hard drop, left pinch = rotate yaw
           if (side === 'right') this.board.hardDrop();
           else this.board.rotate('y', 1);
         }
@@ -583,14 +602,16 @@ export class XRManager {
     if (this.placeGrab.active || !this.board.nextPiece) return;
     this.placeGrab.active = true;
     this.placeGrab.source = source;
-    this.placeGrab.origCells = this.board.nextPiece.cells.map(c => [...c]);
+    this.placeGrab.workingCells = this.board.nextPiece.cells.map(c => [...c]);
+    this.placeGrab.color = this.board.nextPiece.color;
+    this.placeGrab.rotLockUntil = performance.now() + 140;
     this.placeGrab.lastKey = '';
     this.placeGrab.preview = null;
 
     this.bs.boardRoot.getWorldQuaternion(_invBoardQ).invert();
     this.placeGrab.refQuatLocal.copy(_invBoardQ).multiply(worldQuat);
 
-    this.bs.setHeldPiece(this.board.nextPiece);
+    this.bs.setHeldPiece({ cells: this.placeGrab.workingCells, color: this.placeGrab.color });
     this.bs.syncBoard(this.board);
     this.sfx.move();
     if (source && source.isObject3D) this._pulse(source, 0.35, 24);
@@ -601,13 +622,24 @@ export class XRManager {
     this.bs.boardRoot.worldToLocal(_v1);
     this.bs.heldGroup.position.copy(_v1);
 
+    // Symmetric angle-axis 90-degree wrist ratchet (every ~42 deg twist snaps cleanly & resets reference!)
     this.bs.boardRoot.getWorldQuaternion(_invBoardQ).invert();
     _q2.copy(_invBoardQ).multiply(worldQuat);
-    _qDelta.copy(_q2).multiply(this.placeGrab.refQuatLocal.clone().invert());
-    const basis = snapOrthoBasis(_qDelta);
-    const snappedCells = applyBasisToCells(this.placeGrab.origCells, basis);
-    basisToQuat(basis, this.bs.heldGroup.quaternion);
+    _qInv.copy(this.placeGrab.refQuatLocal).invert();
+    _qDelta.copy(_q2).multiply(_qInv);
 
+    const now = performance.now();
+    const { angle, axis, dir, mag } = extractDominantAxisAngle(_qDelta);
+    if (now >= this.placeGrab.rotLockUntil && angle >= 0.72 && mag >= 0.68) {
+      this.placeGrab.workingCells = rotateCells(this.placeGrab.workingCells, axis, dir);
+      this.bs.updateHeldCells(this.placeGrab.workingCells, this.placeGrab.color);
+      this.placeGrab.refQuatLocal.copy(_q2);
+      this.placeGrab.rotLockUntil = now + 180;
+      this.sfx.rotate();
+      if (ctrlForHaptics) this._pulse(ctrlForHaptics, 0.45, 28);
+    }
+
+    const snappedCells = this.placeGrab.workingCells;
     let gx = Math.round(_v1.x / CELL + (GRID_X - 1) / 2);
     let gy = Math.round((_v1.y - BASE_H) / CELL - 0.5);
     let gz = Math.round(_v1.z / CELL + (GRID_Z - 1) / 2);
@@ -637,7 +669,7 @@ export class XRManager {
       while (this.board.canPlace(snappedCells, gx, restY - 1, gz)) restY--;
     }
 
-    const key = `${gx},${gy},${gz},${basis[0].join('')}${basis[1].join('')}`;
+    const key = `${gx},${gy},${gz},${snappedCells.map(c => c.join('')).join('|')}`;
     if (key !== this.placeGrab.lastKey) {
       this.placeGrab.lastKey = key;
       this.sfx.move();
@@ -652,6 +684,7 @@ export class XRManager {
   _cancelPlaceGrab() {
     this.placeGrab.active = false;
     this.placeGrab.source = null;
+    this.placeGrab.workingCells = null;
     this.placeGrab.preview = null;
     this.bs.setHeldPiece(null);
     this.bs.setHandPreview(null);
@@ -659,12 +692,17 @@ export class XRManager {
 
   _endPlaceGrab(ctrl) {
     const p = this.placeGrab.preview;
+    const savedCells = this.placeGrab.workingCells;
     this._cancelPlaceGrab();
 
     if (p && p.valid) {
       this.board.placeAt(p.cells, p.x, p.y, p.z);
       if (ctrl) this._pulse(ctrl, 0.75, 55);
     } else {
+      // Released outside well -> PERSIST rotated orientation on the pedestal so you can ratchet 180/270 deg cleanly!
+      if (savedCells && this.board.nextPiece) {
+        this.board.nextPiece.cells = savedCells.map(c => [...c]);
+      }
       this.bs.syncBoard(this.board);
     }
   }
@@ -698,20 +736,15 @@ export class XRManager {
       return;
     }
 
-    _q2.copy(this.grab.refQuat).invert();
-    _qDelta.copy(_q1).multiply(_q2);
-    _qDelta.premultiply(_invBoardQ).multiply(this.bs.boardRoot.quaternion);
-    _euler.setFromQuaternion(_qDelta, 'XYZ');
-
-    const thresh = Math.PI * 0.23;
-    const ax = Math.abs(_euler.x), ay = Math.abs(_euler.y), az = Math.abs(_euler.z);
-    if (ax >= thresh || ay >= thresh || az >= thresh) {
-      let axis = 'y', dir = 1;
-      if (ax >= ay && ax >= az) { axis = 'x'; dir = _euler.x >= 0 ? 1 : -1; }
-      else if (ay >= ax && ay >= az) { axis = 'y'; dir = _euler.y >= 0 ? 1 : -1; }
-      else { axis = 'z'; dir = _euler.z >= 0 ? 1 : -1; }
+    _q2.copy(_invBoardQ).multiply(_q1);
+    _qInv.copy(this.grab.refQuatLocal).invert();
+    _qDelta.copy(_q2).multiply(_qInv);
+    const now = performance.now();
+    const { angle, axis, dir, mag } = extractDominantAxisAngle(_qDelta);
+    if (now >= this.grab.rotLockUntil && angle >= 0.72 && mag >= 0.68) {
       if (this.board.rotate(axis, dir)) this._pulse(ctrl, 0.45, 28);
-      this.grab.refQuat.copy(_q1);
+      this.grab.refQuatLocal.copy(_q2);
+      this.grab.rotLockUntil = now + 180;
     }
   }
 
@@ -722,7 +755,7 @@ export class XRManager {
 
     for (const src of this.session.inputSources) {
       const gp = src.gamepad;
-      if (!gp || src.hand) continue; // skip bare hands here
+      if (!gp || src.hand) continue;
       const hand = src.handedness === 'left' ? 'left' : 'right';
       const prev = this.prevBtns[hand];
 
@@ -742,20 +775,25 @@ export class XRManager {
           if (this.board.move(dx, 0, dz)) this._pulseRight(0.15, 14);
           this.moveCD = 0.17;
         }
+        // Left stick click (3): toggle mode
         if (gp.buttons[3] && gp.buttons[3].pressed && !prev[3]) {
           this._triggerXRButton('mode', this.ctrl0);
         }
+        // Left X (4): UNDO in Place Mode, Roll in Drop Mode
         if (gp.buttons[4] && gp.buttons[4].pressed && !prev[4]) {
-          if (this.board.mode === 'place') this._triggerXRButton('mode', this.ctrl0);
+          if (this.board.mode === 'place') this._triggerXRButton('undo', this.ctrl0);
           else this._rotateCameraRoll(basis, 1);
         }
+        // Left Y (5): Reposition / Move table
         if (gp.buttons[5] && gp.buttons[5].pressed && !prev[5]) {
           this._triggerXRButton('move', this.ctrl0);
         }
       } else {
+        // Right stick rotates both in Drop Mode AND while holding/prepping a piece in Place Mode!
         if (this.rotCD <= 0 && (Math.abs(ax) > 0.6 || Math.abs(ay) > 0.6)) {
           if (Math.abs(ax) >= Math.abs(ay)) {
-            if (this.board.rotate('y', ax > 0 ? -1 : 1)) this._pulseRight(0.35, 22);
+            this._rotateActiveOrNext('y', ax > 0 ? -1 : 1);
+            this._pulseRight(0.35, 22);
           } else {
             this._rotateCameraPitch(basis, ay < 0 ? -1 : 1);
           }
@@ -763,6 +801,7 @@ export class XRManager {
         }
         if (gp.buttons[4] && gp.buttons[4].pressed && !prev[4]) {
           if (this.board.gameOver) this.board.reset();
+          else if (this.board.mode === 'place') this._rotateActiveOrNext('y', 1);
           else { this.board.hardDrop(); this._pulseRight(0.75, 55); }
         }
         if (gp.buttons[5] && gp.buttons[5].pressed && !prev[5]) {
@@ -777,12 +816,14 @@ export class XRManager {
   _rotateCameraPitch(basis, dir) {
     const axis = basis.rx !== 0 ? 'x' : 'z';
     const sign = (basis.rx !== 0 ? basis.rx : basis.rz) * dir;
-    if (this.board.rotate(axis, sign)) this._pulseRight(0.35, 22);
+    this._rotateActiveOrNext(axis, sign);
+    this._pulseRight(0.35, 22);
   }
 
   _rotateCameraRoll(basis, dir) {
     const axis = basis.fx !== 0 ? 'x' : 'z';
     const sign = (basis.fx !== 0 ? basis.fx : basis.fz) * dir;
-    if (this.board.rotate(axis, sign)) this._pulseRight(0.35, 22);
+    this._rotateActiveOrNext(axis, sign);
+    this._pulseRight(0.35, 22);
   }
 }

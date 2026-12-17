@@ -67,14 +67,27 @@ export class ButcherScene {
     rim.position.set(-1.5, 1.8, -1.2);
     this.scene.add(rim);
 
-    // Desktop-only studio table (hidden automatically in XR passthrough!)
+    // Desktop-only studio table (hidden in BOTH Quest 3 MR and Vision Pro VR!)
     this.studioGroup = this._buildDesktopStudio();
     this.scene.add(this.studioGroup);
+    this.inXR = false;
+    this.isAR = false;
+    this.lastBoardMode = 'place';
 
     // Master anchor group — moves onto the kitchen island / coffee table in MR
     this.boardRoot = new THREE.Group();
     this.boardRoot.position.set(0, 0, 0);
     this.scene.add(this.boardRoot);
+
+    // VR-only floating tabletop plinth attached UNDER boardRoot (so Vision Pro VR has a sleek table, never buries the board)
+    this.vrPlinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.46, 0.5, 0.024, 48),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65, metalness: 0.25 })
+    );
+    this.vrPlinth.position.y = -0.014;
+    this.vrPlinth.receiveShadow = true;
+    this.vrPlinth.visible = false;
+    this.boardRoot.add(this.vrPlinth);
 
     this._buildButcherBase();
     this._buildWellFrame();
@@ -207,25 +220,23 @@ export class ButcherScene {
       }
     }
 
-    // Glowing recessed 5x5 grid lines inlaid on top of the butcher block
+    // Glowing recessed 5x5 grid strips (3D mesh strips instead of 1px WebGL lines so Vision Pro renders them razor-sharp!)
     const gridW = GRID_X * CELL;
     const gridD = GRID_Z * CELL;
-    const pts = [];
+    const stripMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.8 });
+    const stripT = 0.0022;
+    const xStripGeo = new THREE.BoxGeometry(stripT, 0.0018, gridD + stripT);
+    const zStripGeo = new THREE.BoxGeometry(gridW + stripT, 0.0018, stripT);
     for (let i = 0; i <= GRID_X; i++) {
-      const x = -gridW / 2 + i * CELL;
-      pts.push(x, BASE_H + 0.0015, -gridD / 2, x, BASE_H + 0.0015, gridD / 2);
+      const s = new THREE.Mesh(xStripGeo, stripMat);
+      s.position.set(-gridW / 2 + i * CELL, BASE_H + 0.001, 0);
+      this.boardRoot.add(s);
     }
     for (let j = 0; j <= GRID_Z; j++) {
-      const z = -gridD / 2 + j * CELL;
-      pts.push(-gridW / 2, BASE_H + 0.0015, z, gridW / 2, BASE_H + 0.0015, z);
+      const s = new THREE.Mesh(zStripGeo, stripMat);
+      s.position.set(0, BASE_H + 0.001, -gridD / 2 + j * CELL);
+      this.boardRoot.add(s);
     }
-    const gGeo = new THREE.BufferGeometry();
-    gGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const gLines = new THREE.LineSegments(
-      gGeo,
-      new THREE.LineBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.72 })
-    );
-    this.boardRoot.add(gLines);
   }
 
   _buildWellFrame() {
@@ -235,30 +246,33 @@ export class ButcherScene {
     const hw = gw / 2;
     const hd = gd / 2;
 
-    const pts = [];
-    // 4 vertical corner rails
+    // Real 3D slim glowing struts (2.6mm) so the well is crystal-clear on Vision Pro micro-OLED & Quest 3
+    const railMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.65 });
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.35 });
+    const postGeo = new THREE.BoxGeometry(0.0032, gh, 0.0032);
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        pts.push(sx * hw, BASE_H, sz * hd, sx * hw, BASE_H + gh, sz * hd);
+        const post = new THREE.Mesh(postGeo, railMat);
+        post.position.set(sx * hw, BASE_H + gh / 2, sz * hd);
+        this.boardRoot.add(post);
       }
     }
-    // Subtle elevation rings every 3 layers + top rim
+    const barXGeo = new THREE.BoxGeometry(gw, 0.0022, 0.0022);
+    const barZGeo = new THREE.BoxGeometry(0.0022, 0.0022, gd);
     for (const y of [3, 6, 9, GRID_Y]) {
       const py = BASE_H + y * CELL;
-      pts.push(
-        -hw, py, -hd,  hw, py, -hd,
-         hw, py, -hd,  hw, py,  hd,
-         hw, py,  hd, -hw, py,  hd,
-        -hw, py,  hd, -hw, py, -hd
-      );
+      const mat = y === GRID_Y ? railMat : ringMat;
+      for (const sz of [-1, 1]) {
+        const b = new THREE.Mesh(barXGeo, mat);
+        b.position.set(0, py, sz * hd);
+        this.boardRoot.add(b);
+      }
+      for (const sx of [-1, 1]) {
+        const b = new THREE.Mesh(barZGeo, mat);
+        b.position.set(sx * hw, py, 0);
+        this.boardRoot.add(b);
+      }
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const frame = new THREE.LineSegments(
-      geo,
-      new THREE.LineBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.36 })
-    );
-    this.boardRoot.add(frame);
   }
 
   _buildHudPedestal() {
@@ -273,37 +287,44 @@ export class ButcherScene {
     this.hudTex = new THREE.CanvasTexture(this.hudCanvas);
     this.hudTex.colorSpace = THREE.SRGBColorSpace;
 
+    // Floating scoreboard slightly higher to make room for the 2-row tactile button deck
     const hudMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.18, 0.112),
+      new THREE.PlaneGeometry(0.20, 0.125),
       new THREE.MeshBasicMaterial({ map: this.hudTex, transparent: true, side: THREE.DoubleSide })
     );
-    hudMesh.position.set(sideX, BASE_H + 0.11, 0.04);
+    hudMesh.position.set(sideX + 0.02, BASE_H + 0.165, 0.04);
     hudMesh.rotation.y = -0.32;
     this.boardRoot.add(hudMesh);
     this.hudMesh = hudMesh;
 
     // Next-piece floating holographic pedestal
     this.nextAnchor = new THREE.Group();
-    this.nextAnchor.position.set(sideX, BASE_H + 0.27, 0.04);
+    this.nextAnchor.position.set(sideX + 0.02, BASE_H + 0.34, 0.04);
     this.boardRoot.add(this.nextAnchor);
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.046, 0.054, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+      new THREE.RingGeometry(0.048, 0.058, 32),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.7, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.y = -0.045;
+    ring.position.y = -0.052;
     this.nextAnchor.add(ring);
 
-    // 3 tactile 3D buttons below the scoreboard — poke directly with index fingertip or controller ray!
+    // 2-row tactile 3D button deck — poke with index fingertip (hands-only) or click with controller/gaze ray!
     this.xrButtons = [];
     const btnSpecs = [
-      { id: 'mode',    label: 'MODE: DROP',  color: '#38bdf8', y: BASE_H + 0.036, xOff: -0.062 },
-      { id: 'move',    label: 'MOVE',        color: '#fbbf24', y: BASE_H + 0.036, xOff:  0.012 },
-      { id: 'restart', label: 'RESET',       color: '#f87171', y: BASE_H + 0.036, xOff:  0.074 },
+      // Row 1: Game controls
+      { id: 'undo',    label: 'UNDO',   color: '#f59e0b', y: BASE_H + 0.072, xOff: -0.082, w: 0.050 },
+      { id: 'mode',    label: 'PLACE',  color: '#4ade80', y: BASE_H + 0.072, xOff: -0.024, w: 0.054 },
+      { id: 'move',    label: 'MOVE',   color: '#fbbf24', y: BASE_H + 0.072, xOff:  0.034, w: 0.050 },
+      { id: 'restart', label: 'RESET',  color: '#f87171', y: BASE_H + 0.072, xOff:  0.090, w: 0.050 },
+      // Row 2: 1-tap exact 90-degree rotations for the pedestal piece (zero wrist gymnastics!)
+      { id: 'rotY',    label: 'YAW ↻',  color: '#38bdf8', y: BASE_H + 0.028, xOff: -0.068, w: 0.062 },
+      { id: 'rotX',    label: 'PITCH ↻',color: '#a78bfa', y: BASE_H + 0.028, xOff:  0.002, w: 0.064 },
+      { id: 'rotZ',    label: 'ROLL ↻', color: '#f472b6', y: BASE_H + 0.028, xOff:  0.072, w: 0.062 },
     ];
     const btnGroup = new THREE.Group();
-    btnGroup.position.set(sideX, 0, 0.04);
+    btnGroup.position.set(sideX + 0.02, 0, 0.04);
     btnGroup.rotation.y = -0.32;
     this.boardRoot.add(btnGroup);
     for (const sp of btnSpecs) {
@@ -311,10 +332,10 @@ export class ButcherScene {
       c.width = 256; c.height = 96;
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
-      const bw = sp.id === 'mode' ? 0.088 : 0.052;
-      const bh = 0.032;
+      const bw = sp.w;
+      const bh = 0.036;
       const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(bw, bh, 0.012),
+        new THREE.BoxGeometry(bw, bh, 0.014),
         [
           new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
           new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
@@ -324,7 +345,7 @@ export class ButcherScene {
           new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 }),
         ]
       );
-      mesh.position.set(sp.xOff, sp.y, 0.006);
+      mesh.position.set(sp.xOff, sp.y, 0.008);
       btnGroup.add(mesh);
       const entry = { id: sp.id, label: sp.label, color: sp.color, mesh, canvas: c, ctx: c.getContext('2d'), tex, w: bw, h: bh, hot: false };
       this._drawXRButton(entry);
@@ -438,8 +459,9 @@ export class ButcherScene {
     // 2. Rebuild active piece + laser drop-shadow ghost
     this.activeGroup.clear();
     this.ghostGroup.clear();
+    this.lastBoardMode = board.mode;
     const isPlaceMode = board.mode === 'place';
-    const hideWellActive = isPlaceMode && !this.studioGroup.visible; // In XR Place Mode, piece lives on pedestal/hand
+    const hideWellActive = isPlaceMode && this.inXR; // In XR Place Mode (Quest 3 AND Vision Pro), piece lives on pedestal/hand
     if (!hideWellActive && board.active && !board.gameOver) {
       const a = board.active;
       const mat = this._activeMat(a.color);
@@ -477,8 +499,9 @@ export class ButcherScene {
       this._renderHandPreview(this.handPreview);
     }
 
-    // 3. Rebuild Next Piece 3D preview (full-scale & grabbable in Place Mode!)
+    // 3. Rebuild Next Piece 3D preview (full-scale & exact true orientation in Place Mode!)
     this.nextGroup.clear();
+    if (isPlaceMode) this.nextGroup.rotation.set(0, 0, 0);
     if (board.nextPiece && !this.heldGroup.visible) {
       const np = board.nextPiece;
       const mat = this._activeMat(np.color);
@@ -502,18 +525,28 @@ export class ButcherScene {
   // Build full-scale 3D piece mesh attached to the player's hand while carrying in Place Mode
   setHeldPiece(piece) {
     this.heldGroup.clear();
+    this.heldGroup.quaternion.identity();
     if (!piece) {
       this.heldGroup.visible = false;
       this.handPreview = null;
       return;
     }
-    const mat = this._activeMat(piece.color);
-    for (const [x, y, z] of piece.cells) {
+    this.updateHeldCells(piece.cells, piece.color);
+    this.heldGroup.visible = true;
+  }
+
+  updateHeldCells(cells, color) {
+    this.heldGroup.clear();
+    this.heldGroup.quaternion.identity();
+    const mat = this._activeMat(color);
+    let cx = 0, cy = 0, cz = 0;
+    for (const [x, y, z] of cells) { cx += x; cy += y; cz += z; }
+    cx /= cells.length; cy /= cells.length; cz /= cells.length;
+    for (const [x, y, z] of cells) {
       const m = this._makeCube(mat, true);
-      m.position.set(x * CELL, y * CELL, z * CELL);
+      m.position.set((x - cx) * CELL, (y - cy) * CELL, (z - cz) * CELL);
       this.heldGroup.add(m);
     }
-    this.heldGroup.visible = true;
   }
 
   setHandPreview(preview) {
@@ -631,13 +664,19 @@ export class ButcherScene {
     }
   }
 
-  setXRMode(inXR) {
-    this.studioGroup.visible = !inXR;
+  setXRMode(inXR, isAR = false) {
+    this.inXR = !!inXR;
+    this.isAR = !!isAR;
+    this.studioGroup.visible = !this.inXR;
+    this.vrPlinth.visible = this.inXR && !this.isAR;
   }
 
   tick(dt) {
     this.pulseT += dt;
-    this.nextGroup.rotation.y += dt * 1.1;
+    // In Drop Mode spin the preview gently; in Place Mode keep true grid orientation so YAW/PITCH/ROLL clicks read accurately
+    if (this.lastBoardMode !== 'place') {
+      this.nextGroup.rotation.y += dt * 1.1;
+    }
 
     // Gentle pulse on reticle while placing
     if (this.reticle.visible) {

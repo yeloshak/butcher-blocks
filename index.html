@@ -130,7 +130,7 @@
 <body>
   <div id="overlay">
     <div class="card">
-      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.4</span></div>
+      <div class="eyebrow"><span>5×5×12 Tabletop Mixed Reality</span><span>v0.5</span></div>
       <h1>Butcher Blocks</h1>
       <p class="sub">Anchor a glowing 3D Tetris sculpture onto your kitchen island or coffee table and walk 360° around it.</p>
 
@@ -148,12 +148,11 @@
       <div class="controls">
         <b>Quest 3 &amp; Vision Pro Controls</b>
         <ul>
-          <li><b>Place on table:</b> Aim the glowing ring at your island &amp; <b>pinch</b> (bare hands) or pull <b>Trigger</b>.</li>
-          <li><b>Hands-Only (Place Mode):</b> <b>Pinch thumb + index</b> to lift the block right between your fingertips, carry &amp; twist your wrist in 3D, release over the well to lock.</li>
-          <li><b>3D Pedestal Buttons:</b> Reach out and <b>poke</b> <b>PLACE/DROP</b>, <b>MOVE</b>, or <b>RESET</b> right below the scoreboard with your index fingertip!</li>
-          <li><b>Controllers:</b> Grip/Trigger grabs, Left/Right Sticks move &amp; rotate, <b>Y</b> repositions board.</li>
+          <li><b>Place on table:</b> Quest 3 aims ring at island &amp; <b>pinch / Trigger</b>. Vision Pro spawns right in front of you (poke <b>MOVE</b> to recenter).</li>
+          <li><b>Rotate all 24 ways:</b> Twist wrist ~42° to ratchet 90° (orientation sticks if you release &amp; re-grab!), <b>pinch off-hand</b> while holding to spin Yaw 90°, or poke <b>YAW / PITCH / ROLL</b> on the pedestal.</li>
+          <li><b>Undo &amp; Deck:</b> Poke <b>UNDO</b>, <b>PLACE/DROP</b>, <b>MOVE</b>, or <b>RESET</b> below the 3D scoreboard (or <b>Left X</b> for Undo on Quest controllers).</li>
         </ul>
-        <div style="margin-top:8px"><b>Desktop:</b> Drag to orbit · <b>WASD/Arrows</b> move · <b>Q/E</b> yaw · <b>R/F</b> pitch · <b>Z/C</b> roll · <b>Space</b> drop · <b>G</b> swap mode</div>
+        <div style="margin-top:8px"><b>Desktop:</b> Drag to orbit · <b>WASD/Arrows</b> move · <b>Q/E</b> yaw · <b>R/F</b> pitch · <b>Z/C</b> roll · <b>Space</b> drop · <b>U</b> undo · <b>G</b> mode</div>
       </div>
     </div>
   </div>
@@ -165,6 +164,7 @@
       <div class="stat"><small>Level</small><b id="hLevel">1</b></div>
     </div>
     <div class="hudBtns">
+      <button id="btnUndo" class="chip">Undo (U)</button>
       <button id="btnMode" class="chip">Mode: Classic Drop</button>
       <button id="btnMute" class="chip">Sound: On</button>
       <button id="btnRestart" class="chip">Restart</button>
@@ -173,6 +173,6 @@
   </div>
 
   <div id="toast"></div>
-  <script type="module" src="./main.js?v=0.4"></script>
+  <script type="module" src="./main.js?v=0.5"></script>
 </body>
 </html>

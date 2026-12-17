@@ -63,6 +63,12 @@ export class SoundFX {
     this._tone(587.33, 0.22, 'sine', 0.16, 0.06);
   }
 
+  undo() {
+    // Gentle reverse wood-chime
+    this._tone(493.88, 0.11, 'sine', 0.14, 0);
+    this._tone(369.99, 0.16, 'triangle', 0.14, 0.06);
+  }
+
   clear(layers = 1) {
     // Ascending marimba / glass chord
     const notes = layers >= 3

@@ -41,6 +41,10 @@ board = new TetrisBoard({
   onRotate: () => sfx.rotate(),
   onLock: () => sfx.lock(),
   onHardDrop: () => sfx.hardDrop(),
+  onUndo: () => {
+    sfx.undo();
+    showToast('Undid last placement');
+  },
   onClear: ({ layers, count }) => {
     sfx.clear(count);
     bs.spawnClearBurst(layers);
@@ -165,6 +169,11 @@ $('btnMode').onclick = () => {
   showToast(next === 'place' ? 'Place Mode (No Gravity)' : 'Classic Drop Mode');
 };
 
+$('btnUndo').onclick = () => {
+  sfx.unlock();
+  if (!board.undo()) showToast('Nothing to undo');
+};
+
 $('btnRestart').onclick = () => {
   sfx.unlock();
   board.reset();
@@ -187,6 +196,11 @@ $('btnMenu').onclick = () => {
 window.addEventListener('keydown', e => {
   if (xr.session || !$('overlay').hidden) return;
   const k = e.key.toLowerCase();
+  if (k === 'u' || k === 'backspace') {
+    e.preventDefault();
+    if (!board.undo()) showToast('Nothing to undo');
+    return;
+  }
   if (k === 'g') {
     const next = board.mode === 'place' ? 'drop' : 'place';
     board.setMode(next);

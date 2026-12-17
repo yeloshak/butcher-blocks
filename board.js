@@ -34,11 +34,53 @@ export class TetrisBoard {
     this.fallTimer = 0;
     this.lockTimer = 0;
     this.softDrop = false;
+    this.undoStack = [];
     this.bag = new PieceBag();
     this.nextPiece = this.bag.next();
     this.active = null;
     this.spawn();
     this._emit('onChange', this);
+  }
+
+  _pushUndo(placedPiece = null) {
+    const snap = {
+      grid: this.grid.map(layer => layer.map(row => row.slice())),
+      score: this.score,
+      layersCleared: this.layersCleared,
+      level: this.level,
+      gameOver: this.gameOver,
+      active: this.active ? { ...this.active, cells: this.active.cells.map(c => [...c]) } : null,
+      nextPiece: placedPiece
+        ? { name: placedPiece.name, color: placedPiece.color, cells: placedPiece.cells.map(c => [...c]) }
+        : (this.nextPiece ? { ...this.nextPiece, cells: this.nextPiece.cells.map(c => [...c]) } : null),
+    };
+    this.undoStack.push(snap);
+    if (this.undoStack.length > 15) this.undoStack.shift();
+  }
+
+  undo() {
+    if (!this.undoStack.length) return false;
+    const snap = this.undoStack.pop();
+    this.grid = snap.grid;
+    this.score = snap.score;
+    this.layersCleared = snap.layersCleared;
+    this.level = snap.level;
+    this.gameOver = false;
+    this.active = snap.active;
+    this.nextPiece = snap.nextPiece;
+    this.fallTimer = 0;
+    this.lockTimer = 0;
+    this._emit('onUndo');
+    this._emit('onChange', this);
+    return true;
+  }
+
+  rotateNext(axis, dir = 1) {
+    if (!this.nextPiece || this.gameOver) return false;
+    this.nextPiece.cells = rotateCells(this.nextPiece.cells, axis, dir);
+    this._emit('onRotate');
+    this._emit('onChange', this);
+    return true;
   }
 
   _emit(name, arg) {
@@ -133,7 +175,8 @@ export class TetrisBoard {
     this._lockActive();
   }
 
-  _lockActive() {
+  _lockActive(skipUndo = false) {
+    if (!skipUndo) this._pushUndo();
     const a = this.active;
     let toppedOut = false;
     for (const [cx, cy, cz] of a.cells) {
@@ -189,6 +232,8 @@ export class TetrisBoard {
   placeAt(cells, x, y, z) {
     if (this.gameOver || this.paused) return false;
     if (!this.canPlace(cells, x, y, z)) return false;
+    // Save snapshot with the exact piece & orientation being placed so Undo restores it to the pedestal
+    this._pushUndo({ name: this.nextPiece.name, color: this.nextPiece.color, cells });
     // Drop straight down from (x, y, z) to resting height so pieces always settle cleanly
     let restY = y;
     while (this.canPlace(cells, x, restY - 1, z)) restY--;
@@ -202,7 +247,7 @@ export class TetrisBoard {
     };
     this.score += 10;
     this._emit('onHardDrop');
-    this._lockActive();
+    this._lockActive(true);
     return true;
   }
 
